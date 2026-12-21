@@ -51,7 +51,7 @@ async function sendViaBrevo(to, subject, html) {
       sender: { name: 'RoomSync', email: fromEmail },
       to: [{ email: to }],
       subject,
-      html
+      htmlContent: html
     }
   );
 
