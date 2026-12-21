@@ -258,7 +258,7 @@
       localStorage.setItem('rs_user',  JSON.stringify(d.user));
 
       showAlert('Sign in successful!','success');
-      setTimeout(()=> window.location.href = 'role.html', 800);
+      setTimeout(()=> window.location.replace('role.html'), 800);
     }catch(e){
       showAlert(e.message);
     }finally{
@@ -267,12 +267,19 @@
     }
   }
 
-  // If already logged in, redirect
-  if(localStorage.getItem('rs_token') && localStorage.getItem('rs_user')){
-    const u = JSON.parse(localStorage.getItem('rs_user'));
-    if(u.role === 'seller') window.location.href = 'seller.html';
-    else if(u.role === 'customer') window.location.href = 'customer.html';
+  // If already logged in, redirect. Run again if the page is restored from back cache.
+  function redirectIfLoggedIn(){
+    if(!localStorage.getItem('rs_token') || !localStorage.getItem('rs_user')) return false;
+    let u = null;
+    try { u = JSON.parse(localStorage.getItem('rs_user')); } catch(_){}
+    if(!u) return false;
+    if(u.role === 'seller') window.location.replace('seller.html');
+    else if(u.role === 'customer') window.location.replace('customer.html');
+    else window.location.replace('role.html');
+    return true;
   }
+  redirectIfLoggedIn();
+  window.addEventListener('pageshow', redirectIfLoggedIn);
 </script>
 </body>
 </html>
