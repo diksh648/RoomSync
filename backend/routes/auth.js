@@ -2,41 +2,85 @@ const express    = require('express');
 const router     = express.Router();
 const bcrypt     = require('bcryptjs');
 const jwt        = require('jsonwebtoken');
+const https      = require('https');
 const nodemailer = require('nodemailer');
 const User       = require('../models/User');
+const Otp        = require('../models/Otp');
 
-// ── In-memory OTP store (avoids all DB upsert issues) ─────────────────────
-// Structure: { email: { otp, expiry, verified } }
-const otpStore = new Map();
-
-// ── Gmail transporter ──────────────────────────────────────────────────────
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: 587,
-  secure: false,
-  auth: {
-    user: process.env.SMTP_USER,
-    pass: process.env.SMTP_PASS
-  }
-});
-transporter.verify((err, success) => {
-  if (err) {
-    console.error('SMTP connection error:', err.message);
-  } else {
-    console.log('✅ SMTP server is ready to send emails');
-  }
-});
+// ── OTP storage ───────────────────────────────────────────────────────────────
+// OTPs are stored in MongoDB (not in memory) so verification still works
+// after a server restart or when the free host sleeps between requests.
+const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 function generateOTP() {
   return Math.floor(100000 + Math.random() * 900000).toString();
 }
 
-async function sendOTPEmail(to, otp, subject) {
-  return transporter.sendMail({
-    from: `"RoomSync" <${process.env.SMTP_USER}>`,
+// ── Email sending ─────────────────────────────────────────────────────────────
+// Render free web services block outbound SMTP ports (25, 465, 587).
+// So email is sent over HTTPS with the Brevo API when BREVO_API_KEY is set.
+// Nodemailer SMTP is kept as a fallback for local use or paid hosts.
+function postJson(url, headers, body) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const u = new URL(url);
+    const req = https.request({
+      hostname: u.hostname,
+      path: u.pathname + u.search,
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }
+    }, res => {
+      let out = '';
+      res.on('data', c => out += c);
+      res.on('end', () => resolve({ status: res.statusCode, body: out }));
+    });
+    req.on('error', reject);
+    req.write(data);
+    req.end();
+  });
+}
+
+async function sendViaBrevo(to, subject, html) {
+  const fromEmail = process.env.MAIL_FROM || process.env.SMTP_USER;
+  if (!fromEmail) throw new Error('MAIL_FROM (sender email) is not set.');
+
+  const { status, body } = await postJson(
+    'https://api.brevo.com/v3/smtp/email',
+    { 'api-key': process.env.BREVO_API_KEY, 'Accept': 'application/json' },
+    {
+      sender: { name: 'RoomSync', email: fromEmail },
+      to: [{ email: to }],
+      subject,
+      html
+    }
+  );
+
+  if (status < 200 || status >= 300) {
+    throw new Error(`Brevo API error (${status}): ${body}`);
+  }
+}
+
+async function sendViaSMTP(to, subject, html) {
+  const port = Number(process.env.SMTP_PORT || 587);
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port,
+    secure: port === 465,
+    auth: {
+      user: process.env.SMTP_USER,
+      pass: process.env.SMTP_PASS
+    }
+  });
+  await transporter.sendMail({
+    from: `"RoomSync" <${process.env.MAIL_FROM || process.env.SMTP_USER}>`,
     to,
     subject,
-    html: `
+    html
+  });
+}
+
+async function sendOTPEmail(to, otp, subject) {
+  const html = `
     <div style="font-family:Arial,sans-serif;background:#0d0d1a;padding:40px;text-align:center;">
       <h1 style="font-size:36px;color:#FF6B35;margin-bottom:4px;">RoomSync</h1>
       <p style="color:#aaa;margin-bottom:30px;">Sync your room with your Buddy!</p>
@@ -47,8 +91,15 @@ async function sendOTPEmail(to, otp, subject) {
           Valid for <strong style="color:#FF4444;">10 minutes</strong>. Do not share with anyone.
         </p>
       </div>
-    </div>`
-  });
+    </div>`;
+
+  if (process.env.BREVO_API_KEY) {
+    return sendViaBrevo(to, subject, html);
+  }
+  if (process.env.SMTP_HOST) {
+    return sendViaSMTP(to, subject, html);
+  }
+  throw new Error('No email provider configured. Set BREVO_API_KEY (or SMTP_HOST) in the server environment.');
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -60,29 +111,38 @@ router.post('/send-otp', async (req, res) => {
     const { email, type } = req.body;
 
     if (!email) return res.status(400).json({ message: 'Email is required.' });
+    const key = email.toLowerCase();
 
     // For forgot password, user must already exist
     if (type === 'forgot') {
-      const user = await User.findOne({ email: email.toLowerCase() });
+      const user = await User.findOne({ email: key });
       if (!user) return res.status(404).json({ message: 'No account found with this email.' });
     }
 
     const otp    = generateOTP();
-    const expiry = Date.now() + 10 * 60 * 1000; // 10 minutes
+    const expiry = new Date(Date.now() + OTP_TTL_MS);
 
-    // Store OTP in memory — no DB writes at all
-    otpStore.set(email.toLowerCase(), { otp, expiry, verified: false });
+    await Otp.findOneAndUpdate(
+      { email: key },
+      { email: key, otp, expiry, verified: false },
+      { upsert: true, new: true }
+    );
 
     const subject = type === 'forgot'
       ? 'RoomSync — Password Reset OTP'
       : 'RoomSync — Email Verification OTP';
 
-    await sendOTPEmail(email, otp, subject);
+    try {
+      await sendOTPEmail(email, otp, subject);
+    } catch (mailErr) {
+      console.error('send-otp mail error:', mailErr.message);
+      return res.status(500).json({ message: 'Failed to send OTP. Please try again later.' });
+    }
 
     res.json({ message: 'OTP sent to your email successfully.' });
   } catch (err) {
     console.error('send-otp error:', err.message);
-    res.status(500).json({ message: 'Failed to send OTP. Check Gmail credentials in .env' });
+    res.status(500).json({ message: 'Failed to send OTP. Please try again later.' });
   }
 });
 
@@ -90,19 +150,27 @@ router.post('/send-otp', async (req, res) => {
 // POST /api/auth/verify-otp
 // body: { email, otp }
 // ─────────────────────────────────────────────────────────────────────────────
-router.post('/verify-otp', (req, res) => {
-  const { email, otp } = req.body;
-  const key   = email?.toLowerCase();
-  const entry = otpStore.get(key);
+router.post('/verify-otp', async (req, res) => {
+  try {
+    const { email, otp } = req.body;
+    const key = email?.toLowerCase();
+    if (!key || !otp) return res.status(400).json({ message: 'Email and OTP are required.' });
 
-  if (!entry)               return res.status(400).json({ message: 'OTP not requested. Please request a new one.' });
-  if (Date.now() > entry.expiry) return res.status(400).json({ message: 'OTP expired. Please request a new one.' });
-  if (entry.otp !== otp)    return res.status(400).json({ message: 'Incorrect OTP. Please try again.' });
+    const entry = await Otp.findOne({ email: key });
 
-  // Mark as verified in memory
-  otpStore.set(key, { ...entry, verified: true });
+    if (!entry)                    return res.status(400).json({ message: 'OTP not requested. Please request a new one.' });
+    if (Date.now() > entry.expiry) return res.status(400).json({ message: 'OTP expired. Please request a new one.' });
+    if (entry.otp !== String(otp).trim())
+                                   return res.status(400).json({ message: 'Incorrect OTP. Please try again.' });
 
-  res.json({ message: 'OTP verified successfully.' });
+    entry.verified = true;
+    await entry.save();
+
+    res.json({ message: 'OTP verified successfully.' });
+  } catch (err) {
+    console.error('verify-otp error:', err.message);
+    res.status(500).json({ message: 'Could not verify OTP. Please try again.' });
+  }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -122,8 +190,8 @@ router.post('/signup', async (req, res) => {
       return res.status(400).json({ message: 'Password must be at least 6 characters.' });
 
     // Check OTP was verified
-    const entry = otpStore.get(key);
-    if (!entry || !entry.verified)
+    const entry = await Otp.findOne({ email: key });
+    if (!entry || !entry.verified || Date.now() > entry.expiry)
       return res.status(400).json({ message: 'Please verify your email with OTP first.' });
 
     // Check if already registered
@@ -155,8 +223,8 @@ router.post('/signup', async (req, res) => {
       });
     }
 
-    // Remove OTP from memory after successful signup
-    otpStore.delete(key);
+    // Remove OTP after successful signup
+    await Otp.deleteOne({ email: key });
 
     res.json({ message: 'Account created successfully!' });
   } catch (err) {
@@ -217,10 +285,10 @@ router.post('/signin', async (req, res) => {
 router.post('/reset-password', async (req, res) => {
   try {
     const { email, newPassword } = req.body;
-    const key   = email?.toLowerCase();
-    const entry = otpStore.get(key);
+    const key = email?.toLowerCase();
+    const entry = await Otp.findOne({ email: key });
 
-    if (!entry || !entry.verified)
+    if (!entry || !entry.verified || Date.now() > entry.expiry)
       return res.status(400).json({ message: 'Please verify OTP first before resetting password.' });
 
     if (!newPassword || newPassword.length < 6)
@@ -233,7 +301,7 @@ router.post('/reset-password', async (req, res) => {
     await user.save();
 
     // Clear OTP after use
-    otpStore.delete(key);
+    await Otp.deleteOne({ email: key });
 
     res.json({ message: 'Password reset successfully. Please sign in.' });
   } catch (err) {

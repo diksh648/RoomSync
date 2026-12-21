@@ -190,22 +190,12 @@
     const btn = document.getElementById('sendOtpBtn');
     btn.disabled = true; btn.innerHTML='<span class="spinner"></span>Sending…';
     try{
-      // First save partial user data so we can store OTP
-      await fetch(`${API}/auth/signup`,{
-        method:'POST',headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({
-          fullName: document.getElementById('fullName').value || 'pending',
-          email,
-          phone:    document.getElementById('phone').value || '0000000000',
-          password: document.getElementById('password').value || 'temp_placeholder'
-        })
-      });
       const r = await fetch(`${API}/auth/send-otp`,{
         method:'POST',headers:{'Content-Type':'application/json'},
         body: JSON.stringify({email, type:'signup'})
       });
-      const d = await r.json();
-      if(!r.ok) throw new Error(d.message);
+      let d = {}; try{ d = await r.json(); }catch(_){}
+      if(!r.ok) throw new Error(d.message || 'Could not send OTP. Please try again.');
       showAlert('OTP sent to your email!','success');
       document.getElementById('otpInput').style.display = 'block';
       document.getElementById('verifyOtpBtn').style.display = 'block';
@@ -222,8 +212,8 @@
         method:'POST',headers:{'Content-Type':'application/json'},
         body: JSON.stringify({email, otp})
       });
-      const d = await r.json();
-      if(!r.ok) throw new Error(d.message);
+      let d = {}; try{ d = await r.json(); }catch(_){}
+      if(!r.ok) throw new Error(d.message || 'Could not verify OTP. Please try again.');
       emailVerified = true;
       document.getElementById('otpInput').style.display = 'none';
       document.getElementById('verifyOtpBtn').style.display = 'none';
@@ -254,8 +244,8 @@
         method:'POST',headers:{'Content-Type':'application/json'},
         body: JSON.stringify({fullName, email, phone, profession, gender, password})
       });
-      const d = await r.json();
-      if(!r.ok) throw new Error(d.message);
+      let d = {}; try{ d = await r.json(); }catch(_){}
+      if(!r.ok) throw new Error(d.message || 'Sign up failed. Please try again.');
       // Show success screen
       document.getElementById('formSection').style.display = 'none';
       document.getElementById('signinRow').style.display  = 'none';

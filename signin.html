@@ -194,8 +194,8 @@
         method:'POST',headers:{'Content-Type':'application/json'},
         body: JSON.stringify({email, type:'forgot'})
       });
-      const d = await r.json();
-      if(!r.ok) throw new Error(d.message);
+      let d = {}; try{ d = await r.json(); }catch(_){}
+      if(!r.ok) throw new Error(d.message || 'Could not send OTP. Please try again.');
       showAlert('OTP sent to your email!', 'success');
       document.getElementById('otpRow').style.display = 'block';
       forgotEmailVerified = email;
@@ -211,8 +211,8 @@
         method:'POST',headers:{'Content-Type':'application/json'},
         body: JSON.stringify({email: forgotEmailVerified, otp})
       });
-      const d = await r.json();
-      if(!r.ok) throw new Error(d.message);
+      let d = {}; try{ d = await r.json(); }catch(_){}
+      if(!r.ok) throw new Error(d.message || 'Could not verify OTP. Please try again.');
       showAlert('OTP verified! Set your new password.','success');
       document.getElementById('newPassRow').style.display = 'block';
       document.getElementById('otpRow').style.display = 'none';
