@@ -232,9 +232,9 @@ const user   = JSON.parse(localStorage.getItem('rs_user') || 'null');
 if (!token || !user) { window.location.replace('signin.html'); }
 if (user.role !== 'seller') { window.location.replace('role.html'); }
 
-// Prevent back to role page
-history.replaceState(null,'',location.href);
-window.addEventListener('popstate', () => history.replaceState(null,'',location.href));
+// Prevent back to role, signin or signup pages
+history.pushState(null,'',location.href);
+window.addEventListener('popstate', () => history.pushState(null,'',location.href));
 
 document.getElementById('userName').textContent = user.fullName;
 const authH = {'Authorization':`Bearer ${token}`,'Content-Type':'application/json'};

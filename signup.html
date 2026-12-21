@@ -178,6 +178,20 @@
   const API = 'https://roomsync-3-jwfx.onrender.com/api';
   let emailVerified = false;
 
+  // If already logged in, do not show the signup page again.
+  function redirectIfLoggedIn(){
+    if(!localStorage.getItem('rs_token') || !localStorage.getItem('rs_user')) return false;
+    let u = null;
+    try { u = JSON.parse(localStorage.getItem('rs_user')); } catch(_){}
+    if(!u) return false;
+    if(u.role === 'seller') window.location.replace('seller.html');
+    else if(u.role === 'customer') window.location.replace('customer.html');
+    else window.location.replace('role.html');
+    return true;
+  }
+  redirectIfLoggedIn();
+  window.addEventListener('pageshow', redirectIfLoggedIn);
+
   function showAlert(msg, type='error'){
     const b = document.getElementById('alertBox');
     b.innerHTML = `<div class="msg ${type}">${msg}</div>`;
